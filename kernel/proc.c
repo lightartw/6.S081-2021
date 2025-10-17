@@ -281,6 +281,9 @@ fork(void)
     return -1;
   }
 
+  //copy trace mask
+  np->trace_mask = p->trace_mask;
+
   // Copy user memory from parent to child.
   if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
     freeproc(np);
@@ -653,4 +656,17 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+}
+
+
+//the number of processes whose state is not UNUSED
+uint64
+nproc_active(void)
+{
+  uint64 count = 0;
+  for (int i = 0; i < NPROC; i++) {
+    if (proc[i].state != UNUSED)
+      count++;
+  }
+  return count;
 }
