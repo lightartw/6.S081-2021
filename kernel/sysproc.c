@@ -77,10 +77,45 @@ sys_sleep(void)
 
 
 #ifdef LAB_PGTBL
+pte_t *walk(pagetable_t pagetable, uint64 va, int alloc);
+
 int
 sys_pgaccess(void)
 {
   // lab pgtbl: your code here.
+  uint64 base;
+  int n;
+  uint64 mask;
+  if (argaddr(0, &base) < 0) {
+    return -1;
+  }
+  if (argint(1, &n) < 0) {
+    return -1;
+  }
+  if (argaddr(2, &mask) < 0) {
+    return -1;
+  }
+
+  int bytes = (n + 7) / 8;
+  char bitmap[bytes];
+  memset(bitmap, 0, bytes);
+
+  pagetable_t mypgt = myproc()->pagetable;
+  for (int i = 0; i < n; i++) {
+    uint64 va = base + i * PGSIZE;
+    pte_t *pte = walk(mypgt, va, 0);
+    if (pte == 0) {
+      continue;
+    }
+    if (*pte & PTE_A) {
+      bitmap[i / 8] |= (1 << (i % 8));
+      *pte &= ~PTE_A;
+    }
+  }
+
+  if (copyout(myproc()->pagetable, mask, (char *)bitmap, bytes) < 0) {
+    return -1;
+  }
   return 0;
 }
 #endif
