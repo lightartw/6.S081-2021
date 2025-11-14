@@ -1,0 +1,19 @@
+1.Which registers contain arguments to functions? For example, which register holds 13 in main's call to printf?
+回答：a1为12（f(8)+1）,a2为13
+
+2. Where is the call to function f in the assembly code for main? Where is the call to g?
+回答：被内联优化了,f(8)=13
+
+3. At what address is the function printf located?
+回答：0x616  
+    30:	00000097          	auipc	ra,0x0
+    34:	5e6080e7          	jalr	1510(ra) # 616 <printf>
+
+4. What value is in the register ra just after the jalr to printf in main?
+回答：返回地址为jalr指令的下一条：ra = 0x38
+
+5.
+回答：输出为：“He110 World”.如果是大端i=0x726c6400,57616不用变
+
+6.
+y=后面打印a2内容，但是a2内容不确定
