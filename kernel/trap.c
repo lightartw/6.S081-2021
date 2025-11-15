@@ -77,8 +77,23 @@ usertrap(void)
     exit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+  if(which_dev == 2) {
+    // <lab4: alarm>
+    if (p->alarminterval > 0) {
+      p->alarmticks++;
+      if (p->alarmticks == p->alarminterval) {
+        p->alarmticks = 0;
+        if (p->inhandler == 0) {
+          // save user trapframe to alarmtf
+          *(p->alarmtf) = *(p->trapframe);
+          // set epc to alarmhandler
+          p->trapframe->epc = p->alarmhandler;
+          p->inhandler = 1;
+        }
+      }
+    }
     yield();
+  }
 
   usertrapret();
 }

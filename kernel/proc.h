@@ -86,6 +86,13 @@ enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 struct proc {
   struct spinlock lock;
 
+  // <lab4: alarm>
+  int alarminterval;             // number of ticks between alarms
+  uint64 alarmhandler;        // pointer to alarm handler function
+  int alarmticks;               // ticks since last alarm
+  struct trapframe *alarmtf;   // to save user trapframe when alarm goes off
+  int inhandler;               // flag: currently in alarm handler
+
   // p->lock must be held when using these:
   enum procstate state;        // Process state
   void *chan;                  // If non-zero, sleeping on chan

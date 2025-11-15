@@ -120,6 +120,19 @@ found:
   p->pid = allocpid();
   p->state = USED;
 
+  // <lab4: alarm>
+  p->alarminterval = 0; // disable alarm by default
+  p->alarmhandler = 0;
+  p->alarmticks = 0;
+  p->inhandler = 0;
+
+  // <Allocate alarmtf>
+  if ((p->alarmtf = (struct trapframe *)kalloc()) == 0) {
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
     freeproc(p);
@@ -156,6 +169,14 @@ freeproc(struct proc *p)
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
+  // <lab4: alarm>
+  if (p->alarmtf)
+    kfree((void*)p->alarmtf);
+  p->alarmtf = 0;
+  p->alarminterval = 0;
+  p->alarmhandler = 0;
+  p->alarmticks = 0;
+  p->inhandler = 0;
   p->sz = 0;
   p->pid = 0;
   p->parent = 0;
