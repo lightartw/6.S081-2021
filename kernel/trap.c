@@ -67,7 +67,23 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else {
+  } else if (r_scause() == 15) { // <Store/AMO page fault>
+    uint64 va = r_stval();
+    printf("page fault %p\n", va);
+
+    pte_t *pte = walk(p->pagetable, va, 0);
+    if (!pte || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0) {
+      p->killed = 1;
+    }
+    uint64 ka = (uint64) kalloc();
+    if (ka == 0) {
+      p->killed = 1;
+    }
+    else {
+      va = PGROUNDDOWN(va);
+    }
+  } 
+  else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;
