@@ -291,6 +291,19 @@ uvmfree(pagetable_t pagetable, uint64 sz)
   freewalk(pagetable);
 }
 
+
+// <share a page, only used for COW>
+int
+uvmshare(pagetable_t pagetable, uint64 va, uint64 pa, int perm)
+{
+  incref((void *)pa);
+  if (mappages(pagetable, va, PGSIZE, pa, perm) != 0) {
+    kfree((void *)pa);
+    return -1;
+  }
+  return 0;
+}
+
 // Given a parent process's page table, copy
 // its memory into a child's page table.
 // Copies both the page table and the
@@ -335,18 +348,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   return -1;
 }
 
-// <share a page, only used for COW>
-int
-uvmshare(pagetable_t pagetable, uint64 va, uint pa, int perm)
-{
-  incref((void *)pa);
-  if (mappages(pagetable, va, PGSIZE, pa, perm) != 0) {
-    kfree((void *)pa);
-    return -1;
-  }
-  return 0;
-}
-
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
 void
@@ -363,6 +364,7 @@ uvmclear(pagetable_t pagetable, uint64 va)
 // Copy from kernel to user.
 // Copy len bytes from src to virtual address dstva in a given page table.
 // Return 0 on success, -1 on error.
+// <handle COW page>
 int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
@@ -370,6 +372,24 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
+    pte_t *pte = walk(pagetable, va0, 0);
+    if (!pte || (*pte & PTE_V) == 0)
+      return -1;
+    // <if it't COW page>
+    if ((*pte & PTE_C) && ((*pte & PTE_W) == 0)) {
+      uint64 pa = PTE2PA(*pte);
+      uint64 ka = (uint64) kalloc();
+      if (ka == 0) {
+        return -1;
+      } 
+      else {
+        memmove((void *) ka, (void *)pa, PGSIZE);
+        uint flags = (PTE_FLAGS(*pte) & ~PTE_C) | PTE_W;
+        *pte = PA2PTE(ka) | flags;
+        sfence_vma(); // flush TLB
+        kfree((void *)pa);
+      }
+    }
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;

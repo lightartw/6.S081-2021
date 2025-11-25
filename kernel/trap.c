@@ -75,12 +75,23 @@ usertrap(void)
     if (!pte || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0) {
       p->killed = 1;
     }
-    uint64 ka = (uint64) kalloc();
-    if (ka == 0) {
-      p->killed = 1;
+    else if ((*pte & PTE_C) && ((*pte & PTE_W) == 0)) { // <COW Page store faule>
+      uint64 pa = PTE2PA(*pte);
+      uint64 ka = (uint64) kalloc();
+      if (ka == 0) {
+        p->killed = 1;
+      } 
+      else {
+        memmove((void *) ka, (void *)pa, PGSIZE);
+        va = PGROUNDDOWN(va);
+        uint flags = (PTE_FLAGS(*pte) & ~PTE_C) | PTE_W;
+        *pte = PA2PTE(ka) | flags;
+        sfence_vma(); // flush TLB
+        kfree((void *)pa);
+      }
     }
     else {
-      va = PGROUNDDOWN(va);
+      panic("unknown page fault");
     }
   } 
   else {
