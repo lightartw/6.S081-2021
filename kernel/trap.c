@@ -69,37 +69,41 @@ usertrap(void)
     // ok
   } else if (r_scause() == 15) { // <Store/AMO page fault>
     uint64 va = r_stval();
-    printf("page fault %p\n", va);
+    if (va >= MAXVA) {
+      p->killed =  1;
+      goto done;
+    }
+    //printf("page fault %p\n", va);
 
     pte_t *pte = walk(p->pagetable, va, 0);
     if (!pte || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0) {
       p->killed = 1;
+      goto done;
     }
-    else if ((*pte & PTE_C) && ((*pte & PTE_W) == 0)) { // <COW Page store faule>
-      uint64 pa = PTE2PA(*pte);
+    if ((*pte & PTE_C) && ((*pte & PTE_W) == 0)) { // <COW Page store faule>
       uint64 ka = (uint64) kalloc();
       if (ka == 0) {
         p->killed = 1;
+        goto done;
       } 
-      else {
-        memmove((void *) ka, (void *)pa, PGSIZE);
-        va = PGROUNDDOWN(va);
-        uint flags = (PTE_FLAGS(*pte) & ~PTE_C) | PTE_W;
-        *pte = PA2PTE(ka) | flags;
-        sfence_vma(); // flush TLB
-        kfree((void *)pa);
-      }
+      uint64 pa = PTE2PA(*pte);
+      memmove((void *) ka, (void *)pa, PGSIZE);
+      va = PGROUNDDOWN(va);
+      uint flags = (PTE_FLAGS(*pte) & ~PTE_C) | PTE_W;
+      *pte = PA2PTE(ka) | flags;
+      sfence_vma(); // flush TLB
+      kfree((void *)pa);
     }
     else {
       panic("unknown page fault");
     }
-  } 
+  }
   else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;
   }
-
+done:
   if(p->killed)
     exit(-1);
 

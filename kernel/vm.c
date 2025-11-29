@@ -292,17 +292,6 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 }
 
 
-// <share a page, only used for COW>
-int
-uvmshare(pagetable_t pagetable, uint64 va, uint64 pa, int perm)
-{
-  incref((void *)pa);
-  if (mappages(pagetable, va, PGSIZE, pa, perm) != 0) {
-    kfree((void *)pa);
-    return -1;
-  }
-  return 0;
-}
 
 // Given a parent process's page table, copy
 // its memory into a child's page table.
@@ -327,9 +316,12 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     pa = PTE2PA(*pte);
     flags = (PTE_FLAGS(*pte) | PTE_C) & (~PTE_W); //1.new pagetable: add PTE_C,clear PTE_W
 
-    if(uvmshare(new, i, pa, flags) != 0){
+    incref((void *)pa);
+    if (mappages(new, i, PGSIZE, pa, flags) != 0) {
+      kfree((void *)pa);
       goto err;
     }
+
     (*pte) = PA2PTE(pa) | flags; // 2.old page table: clear PTE_W, safe
     /*
     if((mem = kalloc()) == 0)
@@ -372,6 +364,8 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
+    if (va0 >= MAXVA)
+      return -1;
     pte_t *pte = walk(pagetable, va0, 0);
     if (!pte || (*pte & PTE_V) == 0)
       return -1;

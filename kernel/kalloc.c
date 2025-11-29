@@ -15,7 +15,11 @@ extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
 
 #define MAX_PHY_PAGES (PHYSTOP / PGSIZE)
-uint16 refcnt[MAX_PHY_PAGES];
+
+struct {
+  struct spinlock lock;
+  uint16 cnt[MAX_PHY_PAGES];
+} cowref;
 
 struct run {
   struct run *next;
@@ -30,6 +34,10 @@ void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+  initlock(&cowref.lock, "cow");
+  for (int i = 0; i < MAX_PHY_PAGES; i++) {
+    cowref.cnt[i] = 1;
+  }
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -58,19 +66,22 @@ kfree(void *pa)
   if (id >= MAX_PHY_PAGES)
     panic("kfree: out of range");
 
-  acquire(&kmem.lock);
-  if (refcnt[id] <= 0)
+  acquire(&cowref.lock);  
+  if (cowref.cnt[id] <= 0) {
+    release(&cowref.lock);
     panic("kfree: refcnt <= 0");
-  refcnt[id]--;
-
-  if (refcnt[id] == 0) {
+  }
+  cowref.cnt[id]--;
+  if (cowref.cnt[id] == 0) {
     // Fill with junk to catch dangling refs.
     memset(pa, 1, PGSIZE);
     r = (struct run*)pa;
+    acquire(&kmem.lock); 
     r->next = kmem.freelist;
     kmem.freelist = r;
+    release(&kmem.lock);
   }
-  release(&kmem.lock);
+  release(&cowref.lock);
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -85,6 +96,7 @@ kalloc(void)
   r = kmem.freelist;
   if(r)
     kmem.freelist = r->next;
+  release(&kmem.lock);
 
   if(r) {
     memset((char*)r, 5, PGSIZE); // fill with junk
@@ -94,9 +106,10 @@ kalloc(void)
     if (id >= MAX_PHY_PAGES) {
       panic("kalloc: out of memory");
     }
-    refcnt[id] = 1;
+    acquire(&cowref.lock);
+    cowref.cnt[id] = 1;
+    release(&cowref.lock);
   }
-  release(&kmem.lock);
   return (void*)r;
 }
 
@@ -110,10 +123,11 @@ incref(void *pa) {
     panic("incref: out of range");
   }
 
-  acquire(&kmem.lock);
-  if (refcnt[id] <= 0)
+  acquire(&cowref.lock);
+  if (cowref.cnt[id] <= 0) {
+    release(&cowref.lock);
     panic("incref: refcnt <= 0");
-  
-  refcnt[id]++;
-  release(&kmem.lock);
+  }
+  cowref.cnt[id]++;
+  release(&cowref.lock);
 }
