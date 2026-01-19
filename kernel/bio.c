@@ -23,15 +23,14 @@
 #include "fs.h"
 #include "buf.h"
 
-#define NBUCKET 23
+#define NBUCKET 13
+#define BUFFERSIZE (NBUF / NBUCKET) * 3
+
 
 struct {
-  struct spinlock bucket_lock[NBUCKET]; // <prime number to reduce collisions>
-  struct buf *bucket[NBUCKET];
-
-  struct spinlock lock;
-  struct buf buf[NBUF];
-} bcache;
+  struct spinlock lock; // <prime number to reduce collisions>
+  struct buf buf[BUFFERSIZE];
+} bcachebucket[NBUCKET];
 
 static inline int hash(uint dev, uint blockno) {
   return (dev + blockno) % NBUCKET;
@@ -42,16 +41,17 @@ binit(void)
 {
   struct buf *b;
 
-  initlock(&bcache.lock, "bcache");
   for (int i = 0; i < NBUCKET; i++) {
-    initlock(&bcache.bucket_lock[i], "bcache_lock");
-    bcache.bucket[i] = 0;
+    initlock(&bcachebucket[i].lock, "bcache_lock");
   }
 
-  for (b = bcache.buf; b < bcache.buf+NBUF; b++) {
-    initsleeplock(&b->lock, "buffer");
-    b->refcnt = 0;
-    b->lastuse = 0;
+  for (int i = 0; i < NBUCKET; i++) {
+    for (int j = 0; j < BUFFERSIZE; j++) {
+      b = &bcachebucket[i].buf[j];
+      initsleeplock(&b->lock, "buffer");
+      b->refcnt = 0;
+      b->lastuse = 0;
+    }
   }
 }
 
@@ -61,15 +61,17 @@ binit(void)
 static struct buf*
 bget(uint dev, uint blockno)
 {
-  int id = hash(dev, blockno);
   struct buf *b;
+  int id = hash(dev, blockno);
+  acquire(&bcachebucket[id].lock);
 
-  acquire(&bcache.bucket_lock[id]);
   // Is the block already cached?
-  for(b = bcache.bucket[id]; b != 0; b = b->next){
+  for(int i = 0; i < BUFFERSIZE; i++){
+    b = &bcachebucket[id].buf[i];
     if(b->dev == dev && b->blockno == blockno){
       b->refcnt++;
-      release(&bcache.bucket_lock[id]);
+      b->lastuse = ticks;
+      release(&bcachebucket[id].lock);
       acquiresleep(&b->lock);
       return b;
     }
@@ -78,29 +80,29 @@ bget(uint dev, uint blockno)
   // Not cached.
   // find a LRU buffer base on ticks
   struct buf *victim = 0;
-  acquire(&bcache.lock);
-  for(b = bcache.buf; b < bcache.buf+NBUF; b++) {
-    if(b->refcnt == 0) {
-      if(victim == 0 || b->lastuse > victim->lastuse)
+  // 1. find in this bucket
+  for (int i = 0; i < BUFFERSIZE; i++) {
+    b = &bcachebucket[id].buf[i];
+    if (b->refcnt == 0) {
+      if (victim == 0 || b->lastuse < victim->lastuse) {
         victim = b;
-    }
-  }
-  if (victim) {
-    // Remove from old hash bucket
-    int old_id = hash(victim->dev, victim->blockno);
-    acquire(&bcache.bucket_lock[old_id]);
-    if (bcache.bucket[old_id] == victim) {
-      bcache.bucket[old_id] = victim->next;
-    } else {
-      struct buf *prev = bcache.bucket[old_id];
-      while (prev && prev->next != victim)
-        prev = prev->next;
-      if (prev) {
-        prev->next = victim->next;  
       }
     }
   }
-  panic("bget: no buffers");
+  if (!victim) {
+    panic("bget: no buffers");
+  }
+
+  victim->dev = dev;
+  victim->blockno = blockno;
+  victim->refcnt = 1;
+  victim->valid = 0;
+  victim->lastuse = ticks;
+
+  // release lock
+  release(&bcachebucket[id].lock);
+  acquiresleep(&victim->lock);
+  return victim;
 }
 
 // Return a locked buf with the contents of the indicated block.
@@ -136,33 +138,30 @@ brelse(struct buf *b)
 
   releasesleep(&b->lock);
 
-  acquire(&bcache.lock);
+  int id = hash(b->dev, b->blockno);
+  acquire(&bcachebucket[id].lock);
   b->refcnt--;
   if (b->refcnt == 0) {
     // no one is waiting for it.
-    b->next->prev = b->prev;
-    b->prev->next = b->next;
-    b->next = bcache.head.next;
-    b->prev = &bcache.head;
-    bcache.head.next->prev = b;
-    bcache.head.next = b;
+    b->lastuse = ticks;
   }
-  
-  release(&bcache.lock);
+  release(&bcachebucket[id].lock);
 }
 
 void
 bpin(struct buf *b) {
-  acquire(&bcache.lock);
+  int id = hash(b->dev, b->blockno);
+  acquire(&bcachebucket[id].lock);
   b->refcnt++;
-  release(&bcache.lock);
+  release(&bcachebucket[id].lock);
 }
 
 void
 bunpin(struct buf *b) {
-  acquire(&bcache.lock);
+  int id = hash(b->dev, b->blockno);
+  acquire(&bcachebucket[id].lock);
   b->refcnt--;
-  release(&bcache.lock);
+  release(&bcachebucket[id].lock);
 }
 
 
