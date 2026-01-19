@@ -27,7 +27,7 @@
 
 struct {
   struct spinlock bucket_lock[NBUCKET]; // <prime number to reduce collisions>
-  struct buf *bucket[NBUCKET];
+  struct buf bucket[NBUCKET];
 
   struct spinlock lock;
   struct buf buf[NBUF];
@@ -45,7 +45,7 @@ binit(void)
   initlock(&bcache.lock, "bcache");
   for (int i = 0; i < NBUCKET; i++) {
     initlock(&bcache.bucket_lock[i], "bcache_lock");
-    bcache.bucket[i] = 0;
+    bcache.bucket[i].next = 0;
   }
 
   for (b = bcache.buf; b < bcache.buf+NBUF; b++) {
@@ -53,8 +53,8 @@ binit(void)
     b->refcnt = 0;
     b->lastuse = 0;
     // put into bucket 0
-    b->next = bcache.bucket[0];
-    bcache.bucket[0] = b;
+    b->next = bcache.bucket[0].next;
+    bcache.bucket[0].next = b;
   }
 }
 
@@ -69,7 +69,7 @@ bget(uint dev, uint blockno)
 
   acquire(&bcache.bucket_lock[id]);
   // Is the block already cached?
-  for(b = bcache.bucket[id]; b != 0; b = b->next){
+  for(b = bcache.bucket[id].next; b != 0; b = b->next){
     if(b->dev == dev && b->blockno == blockno){
       b->refcnt++;
       release(&bcache.bucket_lock[id]);
@@ -87,7 +87,7 @@ bget(uint dev, uint blockno)
   // when two threads both cache miss for the same block, one will wait for the global lock; 
   // when the other one finished, this thread when will check again if the block still cache miss
   // if we don't check, there will be two cache blocks hold same content
-  for (b = bcache.bucket[id]; b != 0; b = b->next) {
+  for (b = bcache.bucket[id].next; b != 0; b = b->next) {
     if (b->dev == dev && b->blockno == blockno) {
       acquire(&bcache.bucket_lock[id]);
       b->refcnt++;
@@ -99,15 +99,15 @@ bget(uint dev, uint blockno)
   }
 
   // 2. still not cached, then we will find a new buf
-  struct buf *victim = 0;
+  struct buf *before_victim = 0;
   int holding_id = -1;
   for (int i = 0; i < NBUCKET; i++) {
     acquire(&bcache.bucket_lock[i]);
     int found = 0;
-    for (b = bcache.bucket[i]; b != 0; b = b->next) {
-      if (b->refcnt == 0) {
-        if (!victim || b->lastuse < victim->lastuse) {
-          victim = b;
+    for (b = &bcache.bucket[i]; b->next != 0; b = b->next) {
+      if (b->next->refcnt == 0) {
+        if (!before_victim || b->next->lastuse < before_victim->next->lastuse) {
+          before_victim = b;
           found = 1;
         }
       }
@@ -121,31 +121,21 @@ bget(uint dev, uint blockno)
       holding_id = i;
     }
   }
-  if (!victim) {
+  if (!before_victim) {
     panic("bget: no buffers");
   }
   
+  struct buf *victim = before_victim->next;
   // Remove from old hash bucket
   if (holding_id != id) {
     // remove
-    if (bcache.bucket[holding_id] == victim) {
-      bcache.bucket[holding_id] = victim->next;
-    } 
-    else {
-      struct buf *prev = bcache.bucket[holding_id];
-      while (prev && prev->next != victim)
-        prev = prev->next;
-      if (prev) {
-        prev->next = victim->next;  
-      }
-    }
+    before_victim->next = victim->next;
     release(&bcache.bucket_lock[holding_id]);
     // add to id bucket
     acquire(&bcache.bucket_lock[id]);
-    victim->next = bcache.bucket[id];
-    bcache.bucket[id] = victim;
-  }
-  
+    victim->next = bcache.bucket[id].next;
+    bcache.bucket[id].next = victim;
+  }  
 
   // init new bucket
   victim->dev = dev;
