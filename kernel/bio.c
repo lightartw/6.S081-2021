@@ -24,13 +24,14 @@
 #include "buf.h"
 
 #define NBUCKET 13
-#define BUFFERSIZE (NBUF / NBUCKET) * 3
-
 
 struct {
-  struct spinlock lock; // <prime number to reduce collisions>
-  struct buf buf[BUFFERSIZE];
-} bcachebucket[NBUCKET];
+  struct spinlock bucket_lock[NBUCKET]; // <prime number to reduce collisions>
+  struct buf *bucket[NBUCKET];
+
+  struct spinlock lock;
+  struct buf buf[NBUF];
+} bcache;
 
 static inline int hash(uint dev, uint blockno) {
   return (dev + blockno) % NBUCKET;
@@ -41,17 +42,19 @@ binit(void)
 {
   struct buf *b;
 
+  initlock(&bcache.lock, "bcache");
   for (int i = 0; i < NBUCKET; i++) {
-    initlock(&bcachebucket[i].lock, "bcache_lock");
+    initlock(&bcache.bucket_lock[i], "bcache_lock");
+    bcache.bucket[i] = 0;
   }
 
-  for (int i = 0; i < NBUCKET; i++) {
-    for (int j = 0; j < BUFFERSIZE; j++) {
-      b = &bcachebucket[i].buf[j];
-      initsleeplock(&b->lock, "buffer");
-      b->refcnt = 0;
-      b->lastuse = 0;
-    }
+  for (b = bcache.buf; b < bcache.buf+NBUF; b++) {
+    initsleeplock(&b->lock, "buffer");
+    b->refcnt = 0;
+    b->lastuse = 0;
+    // put into bucket 0
+    b->next = bcache.bucket[0];
+    bcache.bucket[0] = b;
   }
 }
 
@@ -61,46 +64,97 @@ binit(void)
 static struct buf*
 bget(uint dev, uint blockno)
 {
-  struct buf *b;
   int id = hash(dev, blockno);
-  acquire(&bcachebucket[id].lock);
+  struct buf *b;
 
+  acquire(&bcache.bucket_lock[id]);
   // Is the block already cached?
-  for(int i = 0; i < BUFFERSIZE; i++){
-    b = &bcachebucket[id].buf[i];
+  for(b = bcache.bucket[id]; b != 0; b = b->next){
     if(b->dev == dev && b->blockno == blockno){
       b->refcnt++;
-      b->lastuse = ticks;
-      release(&bcachebucket[id].lock);
+      release(&bcache.bucket_lock[id]);
+      acquiresleep(&b->lock);
+      return b;
+    }
+  }
+  release(&bcache.bucket_lock[id]);
+
+  // Not cached.
+  // find a LRU buffer base on ticks
+  acquire(&bcache.lock); // must hold global lock to keep consistency
+
+  // 1. second check
+  // when two threads both cache miss for the same block, one will wait for the global lock; 
+  // when the other one finished, this thread when will check again if the block still cache miss
+  // if we don't check, there will be two cache blocks hold same content
+  for (b = bcache.bucket[id]; b != 0; b = b->next) {
+    if (b->dev == dev && b->blockno == blockno) {
+      acquire(&bcache.bucket_lock[id]);
+      b->refcnt++;
+      release(&bcache.bucket_lock[id]);
+      release(&bcache.lock);
       acquiresleep(&b->lock);
       return b;
     }
   }
 
-  // Not cached.
-  // find a LRU buffer base on ticks
+  // 2. still not cached, then we will find a new buf
   struct buf *victim = 0;
-  // 1. find in this bucket
-  for (int i = 0; i < BUFFERSIZE; i++) {
-    b = &bcachebucket[id].buf[i];
-    if (b->refcnt == 0) {
-      if (victim == 0 || b->lastuse < victim->lastuse) {
-        victim = b;
+  int holding_id = -1;
+  for (int i = 0; i < NBUCKET; i++) {
+    acquire(&bcache.bucket_lock[i]);
+    int found = 0;
+    for (b = bcache.bucket[i]; b != 0; b = b->next) {
+      if (b->refcnt == 0) {
+        if (!victim || b->lastuse < victim->lastuse) {
+          victim = b;
+          found = 1;
+        }
       }
+    }
+    if (!found) {
+      release(&bcache.bucket_lock[i]);
+    }
+    else {
+      if (holding_id != -1)
+        release(&bcache.bucket_lock[holding_id]);
+      holding_id = i;
     }
   }
   if (!victim) {
     panic("bget: no buffers");
   }
+  
+  // Remove from old hash bucket
+  if (holding_id != id) {
+    // remove
+    if (bcache.bucket[holding_id] == victim) {
+      bcache.bucket[holding_id] = victim->next;
+    } 
+    else {
+      struct buf *prev = bcache.bucket[holding_id];
+      while (prev && prev->next != victim)
+        prev = prev->next;
+      if (prev) {
+        prev->next = victim->next;  
+      }
+    }
+    release(&bcache.bucket_lock[holding_id]);
+    // add to id bucket
+    acquire(&bcache.bucket_lock[id]);
+    victim->next = bcache.bucket[id];
+    bcache.bucket[id] = victim;
+  }
+  
 
+  // init new bucket
   victim->dev = dev;
   victim->blockno = blockno;
   victim->refcnt = 1;
   victim->valid = 0;
   victim->lastuse = ticks;
-
-  // release lock
-  release(&bcachebucket[id].lock);
+  release(&bcache.bucket_lock[id]);
+  release(&bcache.lock);
   acquiresleep(&victim->lock);
   return victim;
 }
@@ -139,29 +193,29 @@ brelse(struct buf *b)
   releasesleep(&b->lock);
 
   int id = hash(b->dev, b->blockno);
-  acquire(&bcachebucket[id].lock);
+  acquire(&bcache.bucket_lock[id]);
   b->refcnt--;
   if (b->refcnt == 0) {
     // no one is waiting for it.
     b->lastuse = ticks;
   }
-  release(&bcachebucket[id].lock);
+  release(&bcache.bucket_lock[id]);
 }
 
 void
 bpin(struct buf *b) {
   int id = hash(b->dev, b->blockno);
-  acquire(&bcachebucket[id].lock);
+  acquire(&bcache.bucket_lock[id]);
   b->refcnt++;
-  release(&bcachebucket[id].lock);
+  release(&bcache.bucket_lock[id]);
 }
 
 void
-bunpin(struct buf *b) {
+bunpin(struct buf *b) { 
   int id = hash(b->dev, b->blockno);
-  acquire(&bcachebucket[id].lock);
+  acquire(&bcache.bucket_lock[id]);
   b->refcnt--;
-  release(&bcachebucket[id].lock);
+  release(&bcache.bucket_lock[id]);
 }
 
 
