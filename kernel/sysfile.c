@@ -484,3 +484,15 @@ sys_pipe(void)
   }
   return 0;
 }
+
+// <lab mmap>
+#define ERROR 0xffffffffffffffff
+uint64
+sys_mmap() {
+  return ERROR; 
+}
+
+uint64
+sys_munmap() {
+  return -1;
+}
