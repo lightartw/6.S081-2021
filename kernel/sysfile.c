@@ -486,13 +486,121 @@ sys_pipe(void)
 }
 
 // <lab mmap>
-#define ERROR 0xffffffffffffffff
+#define MAP_FAILED 0xffffffffffffffff
+
+struct VMA *findva() {
+  struct proc *p = myproc();
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vma[i].valid == 0) {
+      p->vma[i].valid = 1;
+      return &p->vma[i];
+    }
+  }
+  return 0;
+}
+
 uint64
 sys_mmap() {
-  return ERROR; 
+  // read args, assume addr == 0, offset == 0
+  int length;
+  int prot, flags;
+  struct file *f;
+  if (argint(1, &length) < 0 || argint(2, &prot) < 0 || argint(3, &flags) < 0
+      || argfd(4, 0, &f) < 0)
+    return MAP_FAILED;
+  
+  // check permission
+  if ((!f->readable && (prot & PROT_READ))
+      || (!f->writable && (prot & PROT_WRITE) && (flags & MAP_SHARED)))
+      return MAP_FAILED;
+  
+  // add VMA record
+  struct VMA  *va;
+  if ((va = findva()) == 0)
+    return MAP_FAILED;
+  // decide addr
+  struct proc *p = myproc();
+  if (p->sz + length > p->mmap_hint)
+    panic("mmap: out of memory");
+
+  va->addr = p->mmap_hint - length;
+  p->mmap_hint = PGROUNDDOWN(va->addr);
+  va->length = length;
+  va->prot = prot;
+  va->flags = flags;
+  va->f = f;
+  filedup(f);
+ 
+  return va->addr; 
+}
+
+uint64 vmaunmap(pagetable_t pagetable, struct VMA *vma, uint64 addr, int length) { 
+  // page range
+  uint64 vma_end = PGROUNDUP(vma->addr + vma->length);
+  uint64 vma_start = PGROUNDDOWN(vma->addr);
+  uint64 unmap_end = PGROUNDUP(addr + length);
+  uint64 unmap_start = PGROUNDDOWN(addr);
+ 
+  // MAP_SHARED check
+  pte_t *pte;
+  for (uint64 i = unmap_start; i < unmap_end; i += PGSIZE) {
+    pte = walk(pagetable, i, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0)
+      continue;
+    if ((*pte & PTE_D) && (vma->flags & MAP_SHARED)) {
+      uint64 pa = PTE2PA(*pte);
+      uint64 file_offset = i - vma->addr;
+
+      begin_op();
+      ilock(vma->f->ip);
+      writei(vma->f->ip, 0, (uint64)pa, file_offset, PGSIZE);
+      iunlock(vma->f->ip);
+      end_op();
+    }
+    uvmunmap(pagetable, i, 1, 1);  // unmap pages
+  }
+  
+  // is complete ?
+  if (unmap_start == vma_start && unmap_end == vma_end) {
+    if (vma->f) {
+      fileclose(vma->f);
+      vma->f = 0;
+    }
+    vma->valid = 0;
+  }
+  return 0;
 }
 
 uint64
 sys_munmap() {
-  return -1;
+  uint64 addr;
+  int length;
+  if (argaddr(0, &addr) < 0 || argint(1, &length) < 0)
+    return -1;
+  if (addr % PGSIZE != 0)
+    return -1;
+  
+  // find vma
+  struct proc *p = myproc();
+  struct VMA *vma = 0;
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vma[i].valid) {
+      if (addr >= p->vma[i].addr && addr < p->vma[i].addr + p->vma[i].length) { 
+        vma = &p->vma[i];
+        break;
+      }
+    }
+  }
+  if (vma == 0)
+    return 0;
+  // check boundry
+  if (addr > vma->addr && addr + length < vma->addr + vma->length)
+    panic("munmap: boundry");
+  
+  uint64 vma_end = vma->addr + vma->length;
+  uint64 unmap_end = addr + length;
+  if (unmap_end > vma_end)
+    unmap_end = vma_end;
+  length = unmap_end - addr;
+  return vmaunmap(p->pagetable,vma, addr, length);
 }

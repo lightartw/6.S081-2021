@@ -141,6 +141,12 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  // <mmap>
+  for (int i = 0; i < NVMA; i++) {
+    p->vma[i].valid = 0;
+  }
+
+  p->mmap_hint = TRAPFRAME - 4*PGSIZE;
   return p;
 }
 
@@ -153,6 +159,13 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+  
+  // <mmap free vma>
+  for (int i = 0; i < NVMA; i++) {
+    struct VMA *v = &p->vma[i];
+    vmaunmap(p->pagetable, v, v->addr, v->length);
+  }
+  
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -164,6 +177,9 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+
+  // <mmap>
+  p->mmap_hint = 0;
 }
 
 // Create a user page table for a given process,
@@ -301,6 +317,15 @@ fork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  // <copy VMA>
+  for (int i = 0; i < NVMA; i++) {
+    struct VMA *v = &p->vma[i];
+    if (v->valid) {
+      np->vma[i] = *v;
+      filedup(v->f);
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -353,6 +378,12 @@ exit(int status)
     }
   }
 
+  // <Unmap all the VMA>  
+  for (int i = 0; i < NVMA; i++) {
+    struct VMA *v = &p->vma[i];
+    vmaunmap(p->pagetable, v, v->addr, v->length);
+  }
+  
   begin_op();
   iput(p->cwd);
   end_op();

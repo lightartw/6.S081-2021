@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fcntl.h"
 
 struct spinlock tickslock;
 uint ticks;
@@ -28,6 +29,60 @@ trapinithart(void)
 {
   w_stvec((uint64)kernelvec);
 }
+
+// <mmap handler>
+// <for the use of handle_mmap>
+struct file {
+  enum { FD_NONE, FD_PIPE, FD_INODE, FD_DEVICE } type;
+  int ref; // reference count
+  char readable;
+  char writable;
+  struct pipe *pipe; // FD_PIPE
+  struct inode *ip;  // FD_INODE and FD_DEVICE
+  uint off;          // FD_INODE
+  short major;       // FD_DEVICE
+};
+
+int handle_mmap(struct proc *p, uint64 va, int scause) 
+{
+  // find vma
+  struct VMA *vma = 0;
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vma[i].valid) {
+      if (va >= p->vma[i].addr && va < p->vma[i].addr + p->vma[i].length) {
+        vma = &p->vma[i];
+        break;
+      }
+    }
+  }
+  if (vma == 0)
+    return -1;
+
+  // allocate ka
+  void *pa = kalloc();
+  if (pa == 0)
+    panic("handle_mmap: kalloc");
+  memset(pa, 0, PGSIZE);
+  struct inode *ip = vma->f->ip;
+  
+  begin_op();
+  ilock(ip);
+  int n;
+  if ((n = readi(ip, 0, (uint64)pa, PGROUNDDOWN(va - vma->addr), PGSIZE)) < 0) {
+    panic("handle_mmap: readi");
+  }
+  iunlock(ip);
+  end_op();
+  
+  uint pte_flag = PTE_U;
+  if (vma->prot & PROT_READ) pte_flag |= PTE_R;
+  if (vma->prot & PROT_WRITE) pte_flag |= PTE_W;
+  
+  if (mappages(p->pagetable, va, PGSIZE, (uint64)pa, pte_flag) < 0)
+    panic("handle_mmap: mappages");
+  return 0;
+}
+
 
 //
 // handle an interrupt, exception, or system call from user space.
@@ -65,6 +120,14 @@ usertrap(void)
     intr_on();
 
     syscall();
+  } else if (r_scause() == 0xd) {
+    //printf("page fault\n");
+    //printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
+    // find va
+    uint64 va = r_stval();
+    if (handle_mmap(p, va, r_scause()) < 0) {
+      exit(-1);
+    }
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {
