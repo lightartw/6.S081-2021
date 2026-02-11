@@ -568,9 +568,15 @@ uint64 vmaunmap(pagetable_t pagetable, struct VMA *vma, uint64 addr, int length)
     }
     vma->valid = 0;
   }
+  else {
+    vma->addr = unmap_end;
+    vma->length -= unmap_end - unmap_start;
+  }
   return 0;
 }
 
+/* munmap() works in units of pages.  If you unmap any part of a page,
+ * the entire page is unmapped.  Be careful! */
 uint64
 sys_munmap() {
   uint64 addr;
@@ -602,5 +608,7 @@ sys_munmap() {
   if (unmap_end > vma_end)
     unmap_end = vma_end;
   length = unmap_end - addr;
+ 
+  
   return vmaunmap(p->pagetable,vma, addr, length);
 }
